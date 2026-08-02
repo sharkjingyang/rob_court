@@ -2,6 +2,7 @@ import os
 import shutil
 import random
 import subprocess
+import sys
 
 # ============ 清空上次截图 ============
 script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -38,14 +39,19 @@ random.shuffle(CANDIDATES)
 selected = CANDIDATES[:6]
 
 scripts = []
+script_path = os.path.join(script_dir, 'jinze_rob.py')
 for (name, phone), court, time in zip(selected, COURTS, TIMES):
-    cmd = (
-        f'python c:/Users/shark/desktop/rob_jinze/jinze_rob.py '
-        f'--usr {name} --phone {phone} --court {court} --time {time}'
-    )
+    cmd = [
+        sys.executable,
+        script_path,
+        '--usr', name,
+        '--phone', phone,
+        '--court', str(court),
+        '--time', str(time),
+    ]
     scripts.append(cmd)
     print(f'场地{court} 时段{time} -> {name} ({phone})')
 
 # ============ 启动 ============
 for script in scripts:
-    subprocess.Popen(['cmd', '/K', script])
+    subprocess.Popen(['cmd', '/K', subprocess.list2cmdline(script)])
