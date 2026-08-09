@@ -58,26 +58,30 @@ args = parser.parse_args()
 
 # ============ 工具函数 ============
 
-def pause(driver, target_time):
-    """定时等待；到点只刷新一次，并返回关键流程的起始计时。"""
-    target = datetime.datetime.combine(
+def pause(driver, early_time, release_time):
+    """提前刷新一次；若表单未开放，在正式放行时间补刷。"""
+    early_target = datetime.datetime.combine(
         datetime.date.today(),
-        datetime.datetime.strptime(target_time, '%H:%M:%S.%f').time()
+        datetime.datetime.strptime(early_time, '%H:%M:%S.%f').time()
+    )
+    release_target = datetime.datetime.combine(
+        datetime.date.today(),
+        datetime.datetime.strptime(release_time, '%H:%M:%S.%f').time()
     )
 
-    if datetime.datetime.now() >= target:
+    if datetime.datetime.now() >= release_target:
         logger.info('开始时间已过，使用当前已加载页面直接执行')
         return time.monotonic()
 
-    logger.info('页面已预加载，等待至 %s 后刷新一次', target_time)
+    logger.info(
+        '页面已预加载，计划 %s 提前刷新；若未开放，%s 补刷',
+        early_time,
+        release_time,
+    )
     while True:
-        remaining = (target - datetime.datetime.now()).total_seconds()
+        remaining = (early_target - datetime.datetime.now()).total_seconds()
         if remaining <= 0:
-            critical_started = time.monotonic()
-            logger.info('到达开始时间，执行唯一一次放行刷新')
-            driver.refresh()
-            logger.info('放行刷新已返回，等待表单渲染')
-            return critical_started
+            break
         if remaining > 10:
             time.sleep(min(remaining - 10, 60))
         elif remaining > 1:
@@ -86,6 +90,26 @@ def pause(driver, target_time):
             time.sleep(0.01)
         else:
             time.sleep(0.002)
+
+    critical_started = time.monotonic()
+    logger.info('到达提前刷新时间，执行第一次刷新')
+    driver.refresh()
+    logger.info('提前刷新已返回，检查表单是否开放')
+
+    while True:
+        if driver.find_elements(By.XPATH, "//div[@data-api-code]"):
+            logger.info('提前刷新后表单已开放，立即进入填写流程')
+            return critical_started
+
+        remaining = (release_target - datetime.datetime.now()).total_seconds()
+        if remaining <= 0:
+            break
+        time.sleep(min(CRITICAL_POLL_FREQUENCY, remaining))
+
+    logger.info('提前刷新后仍未发现表单，到达正式放行时间，执行补刷')
+    driver.refresh()
+    logger.info('正式放行补刷已返回，等待表单渲染')
+    return critical_started
 
 
 def configure_fast_loading(driver):
@@ -208,8 +232,8 @@ def fill_in_form(driver, args):
     driver.get(FORM_URL)
     logger.info('预约页面预加载完成，耗时 %.3f 秒', time.monotonic() - preload_started)
 
-    # 9 点前页面未开放，只预加载；到点刷新后才读取和填写表单。
-    critical_started = pause(driver, '09:00:00.175')
+    # 9 点前先预加载；提前刷新一次，未开放则在正式放行时间补刷。
+    critical_started = pause(driver, '08:59:59.500', '09:00:00.050')
 
     # 等待页面表单加载
     load_started = time.monotonic()
