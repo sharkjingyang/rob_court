@@ -5,3 +5,4 @@ __pycache__/
 
 court_logs/
 tests/
+.DS_Store
