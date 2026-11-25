@@ -4,14 +4,6 @@ import random
 import subprocess
 import sys
 
-# ============ 清空上次截图 ============
-script_dir = os.path.dirname(os.path.abspath(__file__))
-court_pic_dir = os.path.join(script_dir, 'court_pic')
-if os.path.exists(court_pic_dir):
-    shutil.rmtree(court_pic_dir)
-os.makedirs(court_pic_dir)
-print(f'已清空截图文件夹: {court_pic_dir}')
-
 # ============ 候选人池 ============
 CANDIDATES = [
     ('荆洋', '18217505025'),
@@ -34,24 +26,39 @@ CANDIDATES = [
 COURTS = [4, 4, 5, 5, 3, 3]
 TIMES = [1, 2, 1, 2, 1, 2]
 
-# ============ 随机分配人员 ============
-random.shuffle(CANDIDATES)
-selected = CANDIDATES[:6]
 
-scripts = []
-script_path = os.path.join(script_dir, 'jinze_rob.py')
-for (name, phone), court, time in zip(selected, COURTS, TIMES):
-    cmd = [
-        sys.executable,
-        script_path,
-        '--usr', name,
-        '--phone', phone,
-        '--court', str(court),
-        '--time', str(time),
-    ]
-    scripts.append(cmd)
-    print(f'场地{court} 时段{time} -> {name} ({phone})')
 
-# ============ 启动 ============
-for script in scripts:
-    subprocess.Popen(['cmd', '/K', subprocess.list2cmdline(script)])
+def main():
+    # ============ 清空上次截图 ============
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    court_pic_dir = os.path.join(script_dir, 'court_pic')
+    if os.path.exists(court_pic_dir):
+        shutil.rmtree(court_pic_dir)
+    os.makedirs(court_pic_dir)
+    print(f'已清空截图文件夹: {court_pic_dir}')
+
+    # ============ 随机分配人员 ============
+    random.shuffle(CANDIDATES)
+    selected = CANDIDATES[:6]
+
+    scripts = []
+    script_path = os.path.join(script_dir, 'jinze_rob.py')
+    for (name, phone), court, time in zip(selected, COURTS, TIMES):
+        cmd = [
+            sys.executable,
+            script_path,
+            '--usr', name,
+            '--phone', phone,
+            '--court', str(court),
+            '--time', str(time),
+        ]
+        scripts.append(cmd)
+        print(f'场地{court} 时段{time} -> {name} ({phone})')
+
+    # ============ 启动 ============
+    for script in scripts:
+        subprocess.Popen(['cmd', '/K', subprocess.list2cmdline(script)])
+
+
+if __name__ == "__main__":
+    main()

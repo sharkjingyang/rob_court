@@ -1,3 +1,6 @@
 court_pic/
 __pycache__/
 *.pyc
+.venv/
+
+court_logs/
