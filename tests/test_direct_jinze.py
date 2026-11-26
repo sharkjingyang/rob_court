@@ -1,0 +1,222 @@
+import datetime
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import requests
+import direct_jinze as direct
+
+
+class DirectTests(unittest.TestCase):
+    def setUp(self):
+        self.template = json.loads(direct.TEMPLATE.read_text(encoding='utf-8'))
+
+    def test_payload_replaces_person_and_exact_slot_without_mutating_template(self):
+        payload = direct.build_payload(self.template, 'Test', '000', 4, datetime.date(2026, 11, 30),
+                                       datetime.time(12, 30), datetime.time(14, 30))
+        fields = payload['variables']['input']['entryAttributes']
+        self.assertEqual([fields['field_2'], fields['field_3'], fields['field_12']], ['Test', '000', '4'])
+        self.assertEqual(fields['field_8'][0]['scheduled_at'], '2026-11-30T12:30:00+08:00')
+        self.assertEqual(fields['field_8'][0]['end_at'], '2026-11-30T14:30:00+08:00')
+        self.assertEqual(fields['field_8'][0]['api_code'], '6U4i')
+        self.assertEqual(self.template['payload']['variables']['input']['entryAttributes']['field_2'], '{{NAME}}')
+
+    def test_rejects_invalid_time_and_template(self):
+        with self.assertRaises(ValueError):
+            direct.build_payload(self.template, 'Test', '000', 1, datetime.date.today(), datetime.time(14), datetime.time(12))
+        self.template['payload']['variables']['input']['entryAttributes']['field_2'] = 'changed'
+        with self.assertRaises(ValueError):
+            direct.build_payload(self.template, 'Test', '000', 1, datetime.date.today(), datetime.time(12), datetime.time(14))
+
+    def test_session_extracts_csrf_and_sets_cookie(self):
+        session = Mock()
+        session.cookies = requests.cookies.RequestsCookieJar()
+        response = session.get.return_value
+        response.url = 'https://jinshuju.com/f/vcswPJ'
+        response.text = '<meta content="example-token" name="csrf-token">'
+        headers = direct.prepare_session(session)
+        self.assertEqual(headers['x-csrf-token'], 'example-token')
+        self.assertEqual(session.cookies.get('csrf_token'), 'example-token')
+        session.get.assert_called_once()
+
+    def test_missing_csrf_is_rejected(self):
+        session = Mock()
+        session.get.return_value.url = 'https://jinshuju.com/f/vcswPJ'
+        session.get.return_value.text = '<html></html>'
+        with self.assertRaises(ValueError):
+            direct.prepare_session(session)
+
+    def test_requires_token_for_success(self):
+        entry = {'data': {'createPublishedFormEntry': {'entryToken': 'token', 'errors': None}}}
+        self.assertEqual(direct.classify_result(200, entry)[0], 'success')
+        entry['data']['createPublishedFormEntry']['entryToken'] = None
+        self.assertEqual(direct.classify_result(200, entry)[0], 'unknown')
+        self.assertEqual(direct.classify_result(200, {'errors': [{'message': 'error'}]})[0], 'unknown')
+
+    def test_payment_required_is_not_reported_as_success(self):
+        result = {'data': {'createPublishedFormEntry': {'entryToken': 'token', 'errors': None,
+                                                        'paymentUrl': 'https://example.com'}}}
+        self.assertEqual(direct.classify_result(200, result)[0], 'pending')
+
+    def test_local_confirmation_escapes_values_and_identifies_source(self):
+        payload = direct.build_payload(self.template, '<Test>', '000', 1, datetime.date(2026, 11, 30),
+                                       datetime.time(12, 30), datetime.time(14, 30))
+        result = {'data': {'createPublishedFormEntry': {'entryToken': 'token',
+                  'redirectUrl': 'https://jinshuju.com/f/vcswPJ/success?e_token=test'}}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'LOG_DIR', Path(directory)):
+            path = direct.save_confirmation(result, payload)
+            content = path.read_text(encoding='utf-8')
+            self.assertIn('&lt;Test&gt;', content)
+            self.assertIn('并非场馆签发', content)
+            self.assertIn('2026-11-30 12:30', content)
+
+    def test_confirmation_image_is_saved_as_private_png(self):
+        payload = direct.build_payload(self.template, 'Test', '000', 1, datetime.date(2026, 11, 30),
+                                       datetime.time(12, 30), datetime.time(14, 30))
+        result = {'data': {'createPublishedFormEntry': {'entryToken': 'token'}}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'RECEIPT_DIR', Path(directory)):
+            try:
+                path = direct.save_confirmation_image(result, payload)
+            except (ImportError, OSError) as exc:
+                self.skipTest(f'缺少 Pillow 或中文字体：{exc}')
+            self.assertEqual(path.read_bytes()[:8], b'\x89PNG\r\n\x1a\n')
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    def test_success_page_redirect_back_to_form_is_not_confirmation(self):
+        session = Mock()
+        session.get.return_value.status_code = 302
+        session.get.return_value.url = 'https://jinshuju.com/f/vcswPJ/success?e_token=test'
+        result = {'data': {'createPublishedFormEntry': {
+            'redirectUrl': 'https://jinshuju.com/f/vcswPJ/success?e_token=test'}}}
+        self.assertIsNone(direct.save_official_success_page(session, result))
+        self.assertFalse(session.get.call_args.kwargs['allow_redirects'])
+
+    def test_official_success_html_is_archived_privately(self):
+        session = Mock()
+        response = session.get.return_value
+        response.status_code = 200
+        response.url = 'https://jinshuju.com/f/vcswPJ/success?e_token=test'
+        response.headers = {'Content-Type': 'text/html; charset=utf-8'}
+        response.content = b'<html>official page</html>'
+        result = {'data': {'createPublishedFormEntry': {
+            'redirectUrl': 'https://jinshuju.com/f/vcswPJ/success?e_token=test'}}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'LOG_DIR', Path(directory)):
+            path = direct.save_official_success_page(session, result)
+            self.assertEqual(path.read_bytes(), response.content)
+            self.assertEqual(path.stat().st_mode & 0o077, 0)
+
+    def test_official_data_snapshot_uses_server_fields_and_escapes_text(self):
+        success = {'entry_value': {'field_2': '<Test>', 'field_3': '000', 'field_12': 6.0,
+                                  'field_13': 'DMex', 'reservation_status_fsf_field': '已预约',
+                                  'field_8': [{'scheduled_at': '2026-11-29T02:00:00.000Z',
+                                               'end_at': '2026-11-29T04:00:00.000Z',
+                                               'item_name': '金泽中学1号场地', 'number': 1}]}}
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'LOG_DIR', Path(directory)):
+            source = Path(directory) / 'official.html'
+            source.write_text('GD.successFormData = ' + json.dumps(success, ensure_ascii=False), encoding='utf-8')
+            output = direct.save_official_data_snapshot(source)
+            text = output.read_text(encoding='utf-8')
+            self.assertIn('&lt;Test&gt;', text)
+            self.assertIn('2026-11-29 10:00', text)
+            self.assertIn('已预约', text)
+            self.assertIn('并非原页面截图', text)
+            self.assertEqual(output.stat().st_mode & 0o077, 0)
+
+    def test_success_submission_fetches_official_page_with_same_session(self):
+        session = Mock()
+        response = session.post.return_value
+        response.status_code = 200
+        response.json.return_value = {'data': {'createPublishedFormEntry': {
+            'entryToken': 'token', 'errors': None,
+            'redirectUrl': 'https://jinshuju.com/f/vcswPJ/success?e_token=test'}}}
+        page = session.get.return_value
+        page.status_code = 200
+        page.url = 'https://jinshuju.com/f/vcswPJ/success?e_token=test'
+        page.headers = {'Content-Type': 'text/html'}
+        page.content = b'<html>official</html>'
+        payload = direct.build_payload(self.template, 'Test', '000', 1, datetime.date(2026, 11, 30),
+                                       datetime.time(12, 30), datetime.time(14, 30))
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'LOG_DIR', Path(directory)), \
+                patch.object(direct, 'save_confirmation_image'):
+            status, _ = direct.submit_once(('https://jinshuju.com/graphql/f/vcswPJ', payload, {}), session)
+            self.assertEqual(status, 'success')
+            self.assertEqual(len(list(Path(directory).glob('official_*.html'))), 1)
+        session.post.assert_called_once()
+        session.get.assert_called_once()
+
+    def test_timeout_does_not_retry(self):
+        session = Mock()
+        session.post.side_effect = requests.Timeout('timeout')
+        status, _ = direct.submit_once(('https://jinshuju.com/graphql/f/vcswPJ', {}, {}), session)
+        self.assertEqual(status, 'unknown')
+        session.post.assert_called_once()
+
+    def test_only_explicit_closed_business_error_is_retryable(self):
+        def result(errors, token=None):
+            return {'data': {'createPublishedFormEntry': {'entryToken': token, 'errors': errors}}}
+        closed = [{'message': '表单尚未开放'}]
+        self.assertEqual(direct.classify_result(200, result(closed))[0], 'closed')
+        self.assertEqual(direct.classify_result(200, result(closed, 'token'))[0], 'unknown')
+        self.assertEqual(direct.classify_result(200, result(closed + [{'message': '场地约满'}]))[0], 'failed')
+        self.assertEqual(direct.classify_result(200, {'errors': closed})[0], 'unknown')
+
+    @patch.object(direct.time, 'sleep')
+    @patch.object(direct, 'submit_once')
+    def test_actual_full_quota_response_stops_without_retry(self, submit, sleep):
+        error = {'code': 400, 'message': '金盛泽寓1号场地名额不足',
+                 'path': ['entry_attributes', 'field_8'],
+                 'details': {'error': 'reservation_quota_empty', 'item': '金盛泽寓1号场地'}}
+        result = {'data': {'createPublishedFormEntry': {'entryToken': None, 'errors': [error]}}}
+        submit.return_value = direct.classify_result(200, result)
+        self.assertEqual(direct.submit_until_open(('url', {}, {}), Mock(), 15, 0.5)[0], 'failed')
+        submit.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch.object(direct.time, 'sleep')
+    @patch.object(direct, 'submit_once', side_effect=[('closed', 'closed'), ('success', 'ok')])
+    def test_retries_only_after_explicit_closed(self, submit, sleep):
+        self.assertEqual(direct.submit_until_open(('url', {}, {}), Mock(), 15, 0.2)[0], 'success')
+        self.assertEqual(submit.call_count, 2)
+        sleep.assert_called_once_with(0.2)
+
+    @patch.object(direct.time, 'sleep')
+    @patch.object(direct, 'submit_once', return_value=('unknown', 'timeout'))
+    def test_unknown_result_stops_without_retry(self, submit, sleep):
+        self.assertEqual(direct.submit_until_open(('url', {}, {}), Mock(), 15, 0.5)[0], 'unknown')
+        submit.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch.object(direct.time, 'monotonic', side_effect=[0, 15])
+    @patch.object(direct, 'submit_once', return_value=('closed', 'closed'))
+    def test_stops_when_retry_window_expires(self, submit, clock):
+        self.assertEqual(direct.submit_until_open(('url', {}, {}), Mock(), 15, 0.5)[0], 'failed')
+        submit.assert_called_once()
+
+    @patch.object(direct.requests, 'Session')
+    def test_default_only_checks_without_network(self, session):
+        self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
+                                      '--start', '12:30', '--end', '14:30']), 0)
+        session.assert_not_called()
+
+    @patch.object(direct, 'submit_once', return_value=('success', 'ok'))
+    @patch.object(direct, 'wait_for_release')
+    @patch.object(direct, 'prepare_session', return_value={})
+    @patch.object(direct.requests, 'Session')
+    def test_submit_prepares_then_waits_then_submits_once(self, session, prepare, wait, submit):
+        events = []
+        prepare.side_effect = lambda _: events.append('prepare') or {}
+        wait.side_effect = lambda *_: events.append('wait')
+        submit.side_effect = lambda *a, **kw: (events.append('submit') or ('success', 'ok'))
+        with patch.object(direct, 'submit_until_open', wraps=direct.submit_until_open) as retry:
+            self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
+                                          '--start', '12:30', '--end', '14:30', '--submit']), 0)
+        self.assertEqual(retry.call_args.args[2:], (15.0, 0.2))
+        self.assertEqual(events, ['prepare', 'wait', 'submit'])
+        wait.assert_called_once_with(datetime.date(2099, 1, 1), datetime.time(8, 59, 59))
+        submit.assert_called_once()
+
+
+if __name__ == '__main__':
+    unittest.main()

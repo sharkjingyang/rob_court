@@ -1,8 +1,11 @@
-court_pic/
+court_logs/
+court_receipts/
+.booking_archive/
+booking_config.local.json
 __pycache__/
 *.pyc
 .venv/
-
-court_logs/
-tests/
 .DS_Store
+tests/*
+!tests/test_direct_jinze.py
+!tests/test_multi_direct_jinze.py

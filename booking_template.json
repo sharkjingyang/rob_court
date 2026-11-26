@@ -1,0 +1,42 @@
+{
+  "url": "https://jinshuju.com/graphql/f/vcswPJ",
+  "payload": {
+    "operationName": "CreatePublishedFormEntry",
+    "variables": {
+      "input": {
+        "formId": "vcswPJ",
+        "geetest4Data": null,
+        "captchaData": null,
+        "prefilledParams": "",
+        "hasPreferential": false,
+        "forceSubmit": false,
+        "entryAttributes": {
+          "field_2": "{{NAME}}",
+          "field_3": "{{PHONE}}",
+          "field_12": "{{PEOPLE}}",
+          "field_13": "DMex",
+          "field_8": [
+            {
+              "api_code": "6U4i",
+              "scheduled_at": "{{START}}",
+              "end_at": "{{END}}",
+              "number": 1
+            }
+          ]
+        },
+        "fillingDuration": 1,
+        "embedded": false,
+        "backgroundImage": false,
+        "formMargin": false,
+        "internal": false,
+        "code": null
+      }
+    },
+    "extensions": {
+      "persistedQuery": {
+        "version": 1,
+        "sha256Hash": "5bf5d5ff1235ad9e9bc24bbb8c8d20b52efaa7b9ef72b848f2b1ace05611dcee"
+      }
+    }
+  }
+}
