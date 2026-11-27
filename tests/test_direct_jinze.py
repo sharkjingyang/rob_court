@@ -1,6 +1,8 @@
 import datetime
 import json
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -41,11 +43,88 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(session.cookies.get('csrf_token'), 'example-token')
         session.get.assert_called_once()
 
+    def test_page_request_logs_timing_and_success_without_token(self):
+        session = Mock()
+        session.cookies = requests.cookies.RequestsCookieJar()
+        response = session.get.return_value
+        response.url = direct.FORM_URL
+        response.status_code = 200
+        response.text = '<meta name="csrf-token" content="secret-token">'
+        with self.assertLogs(direct.logger, level='INFO') as captured:
+            direct.prepare_session(session)
+        logs = '\n'.join(captured.output)
+        self.assertIn('提前读取预约页面：开始', logs)
+        self.assertIn('HTTP 200，耗时', logs)
+        self.assertIn('已取得 CSRF 令牌并准备会话', logs)
+        self.assertNotIn('secret-token', logs)
+
     def test_missing_csrf_is_rejected(self):
         session = Mock()
         session.get.return_value.url = 'https://jinshuju.com/f/vcswPJ'
         session.get.return_value.text = '<html></html>'
         with self.assertRaises(ValueError):
+            direct.prepare_session(session)
+
+    def test_closed_page_can_provide_csrf(self):
+        session = Mock()
+        session.cookies = requests.cookies.RequestsCookieJar()
+        response = session.get.return_value
+        response.url = direct.FORM_URL
+        response.status_code = 403
+        response.text = '预约暂未开放<meta name="csrf-token" content="example-token">'
+        self.assertEqual(direct.prepare_session(session)['x-csrf-token'], 'example-token')
+        response.raise_for_status.assert_not_called()
+
+    def test_closed_page_without_token_waits_then_retries_get(self):
+        session = Mock()
+        chosen = Mock()
+        with patch.object(direct, 'prepare_session', side_effect=direct.ClosedSessionPage()), \
+             patch.object(direct, 'wait_for_release') as wait, \
+             patch.object(direct, 'prepare_concurrently', return_value=(chosen, {'x-csrf-token': 'token'})):
+            result_session, headers = direct.prepare_and_wait(session, datetime.date(2099, 1, 1),
+                                                               datetime.time(8, 59, 59), 15, 0.2)
+        self.assertIs(result_session, chosen)
+        self.assertEqual(headers['x-csrf-token'], 'token')
+        wait.assert_called_once()
+        session.close.assert_called_once()
+
+    def test_page_reads_overlap_and_success_uses_its_own_session(self):
+        first_started = threading.Event()
+        release_first = threading.Event()
+        calls = []
+
+        def read(session, attempt):
+            calls.append((session, time.monotonic()))
+            if len(calls) == 1:
+                first_started.set()
+                release_first.wait(2)
+                raise direct.ClosedSessionPage()
+            self.assertTrue(first_started.is_set())
+            return {'x-csrf-token': 'token'}
+
+        try:
+            with patch.object(direct, 'prepare_session', side_effect=read):
+                session, headers = direct.prepare_concurrently(1, 0.2)
+            self.assertIs(session, calls[1][0])
+            self.assertEqual(headers['x-csrf-token'], 'token')
+            self.assertGreaterEqual(calls[1][1] - calls[0][1], 0.17)
+            self.assertFalse(release_first.is_set())
+        finally:
+            release_first.set()
+
+    def test_wait_returns_if_preparation_crossed_release_time(self):
+        with patch.object(direct.time, 'sleep') as sleep:
+            direct.wait_for_release(datetime.date(2000, 1, 1), datetime.time(8, 59, 59))
+        sleep.assert_not_called()
+
+    def test_unrelated_403_is_not_treated_as_closed(self):
+        session = Mock()
+        response = session.get.return_value
+        response.url = direct.FORM_URL
+        response.status_code = 403
+        response.text = 'Forbidden'
+        response.raise_for_status.side_effect = requests.HTTPError('Forbidden')
+        with self.assertRaises(requests.HTTPError):
             direct.prepare_session(session)
 
     def test_requires_token_for_success(self):
@@ -209,10 +288,12 @@ class DirectTests(unittest.TestCase):
         prepare.side_effect = lambda _: events.append('prepare') or {}
         wait.side_effect = lambda *_: events.append('wait')
         submit.side_effect = lambda *a, **kw: (events.append('submit') or ('success', 'ok'))
-        with patch.object(direct, 'submit_until_open', wraps=direct.submit_until_open) as retry:
+        with patch.object(direct, 'submit_until_open', wraps=direct.submit_until_open) as retry, \
+             patch.object(direct, 'prepare_and_wait', wraps=direct.prepare_and_wait) as prepare_wait:
             self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
                                           '--start', '12:30', '--end', '14:30', '--submit']), 0)
         self.assertEqual(retry.call_args.args[2:], (15.0, 0.2))
+        self.assertEqual(prepare_wait.call_args.args[-1], 0.205)
         self.assertEqual(events, ['prepare', 'wait', 'submit'])
         wait.assert_called_once_with(datetime.date(2099, 1, 1), datetime.time(8, 59, 59))
         submit.assert_called_once()

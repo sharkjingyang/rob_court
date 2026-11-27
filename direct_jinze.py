@@ -1,6 +1,7 @@
 """用记录的模板和 HTTP 会话直接预约；默认仅检查，不提交。"""
 import argparse
 import copy
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import datetime
 import html
 from html.parser import HTMLParser
@@ -27,6 +28,7 @@ FORM_URL = 'https://jinshuju.com/f/vcswPJ'
 ZONE = datetime.timezone(datetime.timedelta(hours=8))
 DEFAULT_REQUEST_START = datetime.time(8, 59, 59)
 DEFAULT_RETRY_INTERVAL = 0.2
+DEFAULT_PAGE_INTERVAL = 0.205
 CLOSED_MARKERS = ('表单尚未开放', '表单未开放', '表单尚未开始', '表单未开始', '尚未到开放时间', '未到开放时间')
 COURT_NAMES = {
     '6U4i': '金盛泽寓 1 号场地', 'qKqt': '金泽中学 1 号场地',
@@ -288,9 +290,8 @@ def submit_once(captured, session):
 
 def wait_for_release(release_date, request_start=DEFAULT_REQUEST_START):
     release = datetime.datetime.combine(release_date, request_start)
-    if datetime.datetime.now() >= release:
-        raise ValueError('已过请求开始时间；为避免误约，未发送请求')
-    logger.info('等待 %s %s 开始提交', release_date, request_start.strftime('%H:%M:%S'))
+    if datetime.datetime.now() < release:
+        logger.info('等待 %s %s 开始提交', release_date, request_start.strftime('%H:%M:%S'))
     while True:
         remaining = (release - datetime.datetime.now()).total_seconds()
         if remaining <= 0:
@@ -328,15 +329,32 @@ class CsrfParser(HTMLParser):
             self.tokens.append(values['content'])
 
 
-def prepare_session(session):
+class ClosedSessionPage(Exception):
+    """表单明确尚未开放，且关闭页面没有可用的 CSRF 令牌。"""
+
+
+def prepare_session(session, attempt=None):
     """HTTP 读取表单页，使用同一会话的 CSRF 元数据和 cookie。"""
-    response = session.get(FORM_URL, timeout=15)
-    response.raise_for_status()
+    label = f'开放后第 {attempt} 次页面读取' if attempt is not None else '提前读取预约页面'
+    logger.info('%s：开始', label)
+    started = time.monotonic()
+    try:
+        response = session.get(FORM_URL, timeout=15)
+    except requests.RequestException:
+        logger.warning('%s：请求失败，耗时 %.3f 秒', label, time.monotonic() - started)
+        raise
+    logger.info('%s：HTTP %s，耗时 %.3f 秒', label, response.status_code, time.monotonic() - started)
     url = urlsplit(response.url)
     if url.scheme != 'https' or url.hostname != 'jinshuju.com':
         raise ValueError('表单页面跳转到未知地址，未提取会话')
+    closed = response.status_code == 403 and '预约暂未开放' in response.text
+    if not closed:
+        response.raise_for_status()
     parser = CsrfParser()
     parser.feed(response.text)
+    if closed and not parser.tokens:
+        logger.info('%s：页面明确未开放，未取得 CSRF 令牌', label)
+        raise ClosedSessionPage('预约暂未开放，关闭页面没有 CSRF 令牌')
     if len(parser.tokens) != 1:
         raise ValueError('无法唯一确定 CSRF 令牌，页面可能发生变化')
     csrf = parser.tokens[0]
@@ -344,7 +362,77 @@ def prepare_session(session):
     session.cookies.set('csrf_token', csrf, domain='jinshuju.com', path='/')
     headers = {'content-type': 'application/json;charset=UTF-8', 'x-csrf-token': csrf,
                'origin': 'https://jinshuju.com', 'referer': FORM_URL}
+    logger.info('%s：已取得 CSRF 令牌并准备会话%s', label, '（页面仍显示未开放）' if closed else '')
     return headers
+
+
+def prepare_and_wait(session, release_date, request_start, retry_window, retry_interval):
+    """尽量提前准备会话；关闭页面没有令牌时等待开放并重试只读页面。"""
+    try:
+        headers = prepare_session(session)
+    except ClosedSessionPage:
+        logger.info('关闭页面没有令牌，将等待开放后获取会话')
+        wait_for_release(release_date, request_start)
+        session.close()
+        return prepare_concurrently(retry_window, retry_interval)
+    wait_for_release(release_date, request_start)
+    return session, headers
+
+
+def prepare_concurrently(retry_window, retry_interval):
+    """按固定间隔启动独立只读请求，首个可用会话用于提交。"""
+    def read_page(attempt):
+        candidate = requests.Session()
+        try:
+            headers = prepare_session(candidate, attempt)
+        except Exception:
+            candidate.close()
+            raise
+        return candidate, headers
+
+    def close_unused(future):
+        if not future.cancelled():
+            try:
+                candidate, _ = future.result()
+                candidate.close()
+            except Exception:
+                pass
+
+    executor = ThreadPoolExecutor(max_workers=math.ceil(retry_window / retry_interval))
+    pending = set()
+    start = time.monotonic()
+    deadline = start + retry_window
+    attempt = 0
+    try:
+        while True:
+            now = time.monotonic()
+            next_start = start + attempt * retry_interval
+            if (now >= next_start and now < deadline and next_start < deadline
+                    and not any(future.done() for future in pending)):
+                attempt += 1
+                pending.add(executor.submit(read_page, attempt))
+                continue
+            if not pending and now >= deadline:
+                raise ClosedSessionPage('重试窗口结束，未取得会话')
+            timeout = max(0, min(next_start, deadline) - now) if now < deadline else None
+            completed, pending = wait(pending, timeout=timeout, return_when=FIRST_COMPLETED)
+            for future in completed:
+                try:
+                    result = future.result()
+                except ClosedSessionPage:
+                    continue
+                except Exception:
+                    for other in completed - {future}:
+                        close_unused(other)
+                    raise
+                for other in completed - {future}:
+                    close_unused(other)
+                return result
+    finally:
+        for future in pending:
+            if not future.cancel():
+                future.add_done_callback(close_unused)
+        executor.shutdown(wait=False, cancel_futures=True)
 
 
 def build_payload(template, name, phone, people, date, start, end, court_code='6U4i'):
@@ -409,7 +497,9 @@ def main(argv=None):
                         help='开始发请求的本地时间，格式 HH:MM:SS，默认 08:59:59')
     parser.add_argument('--retry-window', type=float, default=15.0, help='明确未开放时的重试窗口秒数，默认 15')
     parser.add_argument('--retry-interval', type=float, default=DEFAULT_RETRY_INTERVAL,
-                        help='明确未开放时的重试间隔秒数，默认 0.2')
+                        help='预约提交被明确拒绝为未开放时的重试间隔秒数，默认 0.2')
+    parser.add_argument('--page-interval', type=float, default=DEFAULT_PAGE_INTERVAL,
+                        help='开放后读取页面的发起间隔秒数，默认 0.205')
     parser.add_argument('--submit', action='store_true', help='真实提交；不添加则只检查')
     args = parser.parse_args(argv)
     try:
@@ -425,7 +515,9 @@ def main(argv=None):
         parser.error('预约日期不能早于开放日期')
     if (not math.isfinite(args.retry_window) or not 0 < args.retry_window <= 120
             or not math.isfinite(args.retry_interval) or args.retry_interval < 0.2
-            or args.retry_interval > args.retry_window):
+            or args.retry_interval > args.retry_window
+            or not math.isfinite(args.page_interval) or args.page_interval < 0.2
+            or args.page_interval > args.retry_window):
         parser.error('重试窗口须大于 0 且不超过 120 秒；间隔须至少 0.2 秒且不超过窗口')
     submission_started = False
     try:
@@ -440,9 +532,8 @@ def main(argv=None):
         if datetime.datetime.now() >= datetime.datetime.combine(args.release_date, args.request_start):
             raise ValueError('已过请求开始时间，未发送请求')
         session = requests.Session()
-        headers = prepare_session(session)
-        logger.info('HTTP 会话已准备；开放前不查询场地')
-        wait_for_release(args.release_date, args.request_start)
+        session, headers = prepare_and_wait(session, args.release_date, args.request_start,
+                                            args.retry_window, args.page_interval)
         submission_started = True
         status, reason = submit_until_open((template['url'], payload, headers), session,
                                            args.retry_window, args.retry_interval)
