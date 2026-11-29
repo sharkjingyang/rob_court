@@ -11,7 +11,7 @@
 
 ## Development and Testing
 
-Use Python 3 and install `requests` with `python3 -m pip install requests`. Run `python3 direct_jinze.py --help` and `python3 -m unittest discover -s tests`. The script defaults to an offline check. Adding `--submit` sends a real reservation starting at 08:59:59; only use it when that behavior is intended.
+Use Python 3 and install `requests` with `python3 -m pip install requests`. Run `python3 direct_jinze.py --help` and `python3 -m unittest discover -s tests`. The scripts default to real reservations starting at 08:59:59; add `--check` for an offline check, and only run in submit mode when that behavior is intended.
 
 Follow PEP 8, preserve UTF-8 text, and keep changes focused. New isolated logic should have tests under `tests/`; mock HTTP requests to avoid real submissions. Verify actual field or selector changes against safe scenarios and describe changes in booking behavior.
 

@@ -1,4 +1,4 @@
-"""用记录的模板和 HTTP 会话直接预约；默认仅检查，不提交。"""
+"""用记录的模板和 HTTP 会话直接预约；可选择仅检查。"""
 import argparse
 import copy
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -29,7 +29,8 @@ ZONE = datetime.timezone(datetime.timedelta(hours=8))
 DEFAULT_REQUEST_START = datetime.time(8, 59, 59)
 DEFAULT_RETRY_INTERVAL = 0.2
 DEFAULT_PAGE_INTERVAL = 0.205
-CLOSED_MARKERS = ('表单尚未开放', '表单未开放', '表单尚未开始', '表单未开始', '尚未到开放时间', '未到开放时间')
+CLOSED_MARKERS = ('表单暂未开放', '表单尚未开放', '表单未开放', '表单尚未开始',
+                  '表单未开始', '尚未到开放时间', '未到开放时间')
 COURT_NAMES = {
     '6U4i': '金盛泽寓 1 号场地', 'qKqt': '金泽中学 1 号场地',
     'HZnm': '金泽镇社区文化活动中心 1 号场地',
@@ -483,7 +484,7 @@ def start_time_value(value):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='使用本地模板和 HTTP 会话直接预约；默认只检查')
+    parser = argparse.ArgumentParser(description='使用本地模板和 HTTP 会话直接预约；默认真实提交')
     parser.add_argument('--date', type=date_value, required=True, help='预约日期 YYYY-MM-DD')
     parser.add_argument('--start', type=time_value, required=True, help='开始时间 HH:MM')
     parser.add_argument('--end', type=time_value, required=True, help='结束时间 HH:MM')
@@ -500,7 +501,10 @@ def main(argv=None):
                         help='预约提交被明确拒绝为未开放时的重试间隔秒数，默认 0.2')
     parser.add_argument('--page-interval', type=float, default=DEFAULT_PAGE_INTERVAL,
                         help='开放后读取页面的发起间隔秒数，默认 0.205')
-    parser.add_argument('--submit', action='store_true', help='真实提交；不添加则只检查')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', dest='submit', action='store_false', help='只检查，不访问网络或提交')
+    mode.add_argument('--submit', dest='submit', action='store_true', help='真实提交（默认）')
+    parser.set_defaults(submit=True)
     args = parser.parse_args(argv)
     try:
         defaults = load_defaults(args.config)
@@ -527,7 +531,7 @@ def main(argv=None):
                     args.start.strftime('%H:%M'), args.end.strftime('%H:%M'), args.release_date,
                     args.request_start.strftime('%H:%M:%S'))
         if not args.submit:
-            logger.info('模板检查完成，未发出预约请求；加 --submit 才会按设定时间提交')
+            logger.info('模板检查完成，未发出预约请求')
             return 0
         if datetime.datetime.now() >= datetime.datetime.combine(args.release_date, args.request_start):
             raise ValueError('已过请求开始时间，未发送请求')

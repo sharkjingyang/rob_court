@@ -28,7 +28,7 @@ class MultiDirectTests(unittest.TestCase):
         self.assertEqual(multi.choose_candidates(candidates, 2, seed=123),
                          multi.choose_candidates(candidates, 2, seed=123))
 
-    def test_starts_all_children_before_waiting_and_does_not_submit_by_default(self):
+    def test_check_starts_all_children_before_waiting(self):
         events = []
         commands = []
         def launch(command, **kwargs):
@@ -44,10 +44,23 @@ class MultiDirectTests(unittest.TestCase):
                                           'defaults': {'num': 6}}), encoding='utf8')
             with patch.object(multi, 'CONFIG', config), patch.object(multi, 'SCRIPT_DIR', root), \
                     patch.object(multi.subprocess, 'Popen', side_effect=launch):
-                self.assertEqual(multi.main(['--release-date', '2026-11-27']), 0)
+                self.assertEqual(multi.main(['--release-date', '2026-11-27', '--check']), 0)
         self.assertEqual(events, ['launch', 'launch', 'wait', 'wait'])
-        self.assertTrue(all('--submit' not in command for command in commands))
+        self.assertTrue(all('--check' in command for command in commands))
         self.assertTrue(all('111' not in command and '222' not in command for command in commands))
+
+    def test_default_launches_children_in_submit_mode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            config = root / 'config.json'
+            config.write_text(json.dumps({'candidates': [['A', '111'], ['B', '222']]}), encoding='utf8')
+            process = Mock()
+            process.wait.return_value = 0
+            with patch.object(multi, 'CONFIG', config), patch.object(multi, 'SCRIPT_DIR', root), \
+                    patch.object(multi.subprocess, 'Popen', return_value=process) as launch:
+                self.assertEqual(multi.main(['--release-date', '2099-01-02']), 0)
+            self.assertEqual(launch.call_count, 2)
+            self.assertTrue(all('--check' not in call.args[0] for call in launch.call_args_list))
 
 
 if __name__ == '__main__':

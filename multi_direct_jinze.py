@@ -1,4 +1,4 @@
-"""按原场次规则并行运行多人纯 HTTP 预约；默认只检查。"""
+"""按原场次规则并行运行多人纯 HTTP 预约；可选择仅检查。"""
 import argparse
 import datetime
 import json
@@ -79,12 +79,15 @@ def make_plan(release_date, date_offset, candidates, count=None, seed=None):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='多人并行纯 HTTP 预约；默认只检查')
+    parser = argparse.ArgumentParser(description='多人并行纯 HTTP 预约；默认真实提交')
     parser.add_argument('--release-date', type=date_value, default=datetime.date.today(), help='开放日期，默认今天')
     parser.add_argument('--date-offset', type=nonnegative_int, default=3, help='从开放日起往后几天，默认 3')
     parser.add_argument('--count', type=positive_int, help='最多启动人数，默认使用当天所有场次')
     parser.add_argument('--seed', type=int, help='固定随机种子，使检查和正式运行的人员分配一致')
-    parser.add_argument('--submit', action='store_true', help='真实提交；不添加则只检查')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--check', dest='submit', action='store_false', help='只检查，不访问网络或提交')
+    mode.add_argument('--submit', dest='submit', action='store_true', help='真实提交（默认）')
+    parser.set_defaults(submit=True)
     args = parser.parse_args(argv)
     try:
         with CONFIG.open(encoding='utf-8') as file:
@@ -123,8 +126,8 @@ def main(argv=None):
                                '--config', str(config_path), '--date', target.isoformat(),
                                '--release-date', args.release_date.isoformat(), '--start', start,
                                '--end', end, '--court-code', COURTS[court][1]]
-                    if args.submit:
-                        command.append('--submit')
+                    if not args.submit:
+                        command.append('--check')
                     fd = os.open(log_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                     with os.fdopen(fd, 'w', encoding='utf-8') as log:
                         environment = os.environ.copy()

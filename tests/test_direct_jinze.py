@@ -241,6 +241,30 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(direct.classify_result(200, result(closed + [{'message': '场地约满'}]))[0], 'failed')
         self.assertEqual(direct.classify_result(200, {'errors': closed})[0], 'unknown')
 
+    def test_actual_not_opened_response_retries_then_stops_on_quota(self):
+        closed = {'data': {'createPublishedFormEntry': {'entryToken': None, 'errors': [
+            {'code': 403, 'message': '表单暂未开放', 'path': None,
+             'details': {'status': 'not_opened', 'open_info': ['每日开启时间为 09:00-15:00']}}]}}}
+        full = {'data': {'createPublishedFormEntry': {'entryToken': None, 'errors': [
+            {'code': 400, 'message': '场地名额不足'}]}}}
+        session = Mock()
+        response_closed, response_full = Mock(), Mock()
+        response_closed.status_code = response_full.status_code = 200
+        response_closed.json.return_value = closed
+        response_full.json.return_value = full
+        session.post.side_effect = [response_closed, response_full]
+        with patch.object(direct, 'save_receipt'), patch.object(direct.time, 'sleep') as sleep:
+            status, _ = direct.submit_until_open(('url', {}, {}), session, 15, 0.2)
+        self.assertEqual(status, 'failed')
+        self.assertEqual(session.post.call_count, 2)
+        sleep.assert_called_once_with(0.2)
+        entry = closed['data']['createPublishedFormEntry']
+        entry['entryToken'] = 'token'
+        self.assertEqual(direct.classify_result(200, closed)[0], 'unknown')
+        entry['entryToken'] = None
+        entry['errors'].append({'message': '场地名额不足'})
+        self.assertEqual(direct.classify_result(200, closed)[0], 'failed')
+
     @patch.object(direct.time, 'sleep')
     @patch.object(direct, 'submit_once')
     def test_actual_full_quota_response_stops_without_retry(self, submit, sleep):
@@ -274,9 +298,9 @@ class DirectTests(unittest.TestCase):
         submit.assert_called_once()
 
     @patch.object(direct.requests, 'Session')
-    def test_default_only_checks_without_network(self, session):
+    def test_check_does_not_access_network(self, session):
         self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
-                                      '--start', '12:30', '--end', '14:30']), 0)
+                                      '--start', '12:30', '--end', '14:30', '--check']), 0)
         session.assert_not_called()
 
     @patch.object(direct, 'submit_once', return_value=('success', 'ok'))
@@ -291,7 +315,7 @@ class DirectTests(unittest.TestCase):
         with patch.object(direct, 'submit_until_open', wraps=direct.submit_until_open) as retry, \
              patch.object(direct, 'prepare_and_wait', wraps=direct.prepare_and_wait) as prepare_wait:
             self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
-                                          '--start', '12:30', '--end', '14:30', '--submit']), 0)
+                                          '--start', '12:30', '--end', '14:30']), 0)
         self.assertEqual(retry.call_args.args[2:], (15.0, 0.2))
         self.assertEqual(prepare_wait.call_args.args[-1], 0.205)
         self.assertEqual(events, ['prepare', 'wait', 'submit'])

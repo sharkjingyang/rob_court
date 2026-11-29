@@ -21,13 +21,13 @@ python3 -m pip install requests pillow
 检查目标，不访问网络也不提交：
 
 ```bash
-python3 direct_jinze.py --date 2026-11-30 --release-date 2026-11-27 --start 12:30 --end 14:30
+python3 direct_jinze.py --date 2026-11-30 --release-date 2026-11-27 --start 12:30 --end 14:30 --check
 ```
 
-确认参数后，在开放时间前运行；`--submit` 会在指定开放日 08:59:59 开始发送真实预约：
+确认参数后，在开放时间前运行；默认会在指定开放日 08:59:59 开始真实预约：
 
 ```bash
-python3 direct_jinze.py --date 2026-11-30 --release-date 2026-11-27 --start 12:30 --end 14:30 --submit
+python3 direct_jinze.py --date 2026-11-30 --release-date 2026-11-27 --start 12:30 --end 14:30
 ```
 
 请校准电脑时间，日期和时间按本地时间及中国标准时间填写。已过请求开始时间时程序会拒绝发送。默认开始时间可用 `--request-start HH:MM:SS` 调整。服务器返回记录令牌且无错误时表示服务器已接受。如果服务器明确返回表单尚未开放，默认从 08:59:59 起的 15 秒窗口内每隔 0.2 秒重试（最长到约 09:00:14）；可用 `--retry-window` 和 `--retry-interval` 调整。网络异常、超时、无法识别的开放状态或其他不明确响应时会立即停止，不自动重试，应先核实预约记录。成功时程序会在 `court_receipts/` 保存本地 PNG 预约记录，在当天的 `court_logs/` 日期目录保存本地 HTML 和服务器原始响应，并尝试用同一会话获取金数据成功页；若服务器直接返回 HTML，也会原样保存官方页面源码。程序还会从成功页内嵌的官方数据生成可离线查看的本地快照。快照的内容来自服务器，但版式由程序生成，不是原页面截图。原始源码可能依赖网站脚本和原会话，离线打开未必能完整显示。HTML 和 PNG 是本程序根据服务器响应生成的记录，并非场馆签发的电子凭证；成功页链接可能需要原会话，入场凭证请以金数据页面、通知或场馆确认为准。这些文件含预约信息和令牌，已被 Git 忽略，不要分享。生成图片需要 Pillow 和支持中文的系统字体；图片生成失败不影响预约结果。
@@ -47,13 +47,13 @@ python3 direct_jinze.py --date 2026-11-30 --release-date 2026-11-27 --start 12:3
 先做不提交的检查：
 
 ```bash
-python3 multi_direct_jinze.py --release-date 2026-11-27 --seed 42
+python3 multi_direct_jinze.py --release-date 2026-11-27 --seed 42 --check
 ```
 
 确认目标和人员后，在开放时间前使用同一随机种子启动真实预约：
 
 ```bash
-python3 multi_direct_jinze.py --release-date 2026-11-27 --seed 42 --submit
+python3 multi_direct_jinze.py --release-date 2026-11-27 --seed 42
 ```
 
 使用 `--count` 限制人数，`--date-offset` 调整目标日期偏移。没有指定 `--seed` 时，每次都会重新随机分配人员。各场次日志、原始响应和页面文件保存在 `court_logs/` 下以运行当天日期命名的目录中，同一天再次运行会清除上次的场次日志；成功图片保存在 `court_receipts/`；结果不明时须先核实，不要重复提交。每个进程各自保存成功响应和预约记录，纯 HTTP 的开放前会话和未开放错误格式仍有待实际验证。
