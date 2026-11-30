@@ -133,6 +133,7 @@ def main(argv=None):
                     with os.fdopen(fd, 'w', encoding='utf-8') as log:
                         environment = os.environ.copy()
                         environment['ROB_COURT_LOG_DIR'] = str(log_dir)
+                        environment['PYTHONIOENCODING'] = 'utf-8'
                         process = subprocess.Popen(command, cwd=SCRIPT_DIR, stdout=log,
                                                    stderr=subprocess.STDOUT, env=environment)
                     processes.append((process, name, court, start, end, log_path))

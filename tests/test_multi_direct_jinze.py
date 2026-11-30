@@ -34,9 +34,11 @@ class MultiDirectTests(unittest.TestCase):
     def test_check_starts_all_children_before_waiting(self):
         events = []
         commands = []
+        encodings = []
         def launch(command, **kwargs):
             events.append('launch')
             commands.append(command)
+            encodings.append(kwargs['env']['PYTHONIOENCODING'])
             process = Mock()
             process.wait.side_effect = lambda: events.append('wait') or 0
             return process
@@ -50,6 +52,7 @@ class MultiDirectTests(unittest.TestCase):
                 self.assertEqual(multi.main(['--release-date', '2026-11-27', '--check']), 0)
         self.assertEqual(events, ['launch', 'launch', 'wait', 'wait'])
         self.assertTrue(all('--check' in command for command in commands))
+        self.assertEqual(encodings, ['utf-8', 'utf-8'])
         self.assertTrue(all('111' not in command and '222' not in command for command in commands))
 
     def test_default_launches_children_in_submit_mode(self):
