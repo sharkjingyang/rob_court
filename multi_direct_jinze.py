@@ -11,7 +11,7 @@ import tempfile
 
 from direct_jinze import CONFIG, DEFAULT_REQUEST_START, SCRIPT_DIR, date_value
 
-# 特定开放日使用各自配置，其他日期使用周日配置。
+# 仅在周二、周五和周日配置场次。
 WEEKDAY_COURTS = {1: (4, 5), 4: (3,), 6: (3, 4, 5)}
 COURTS = {
     3: ('金泽镇社区文化活动中心1号场地', 'HZnm'),
@@ -37,9 +37,8 @@ def nonnegative_int(value):
 
 def assignments_for_date(release_date, date_offset):
     target = release_date + datetime.timedelta(days=date_offset)
-    weekday = release_date.weekday()
-    courts = WEEKDAY_COURTS.get(weekday, WEEKDAY_COURTS[6])
-    if weekday in WEEKDAY_COURTS and target.weekday() not in (0, 2, 4):
+    courts = WEEKDAY_COURTS.get(release_date.weekday(), ())
+    if courts and target.weekday() not in (0, 2, 4):
         raise ValueError('目标日期不是这些场地配置的周一、周三或周五，不能套用固定时段')
     return [(number, *SLOTS[slot]) for number in courts for slot in range(len(SLOTS))]
 

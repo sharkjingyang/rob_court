@@ -15,10 +15,9 @@ class MultiDirectTests(unittest.TestCase):
                           (5, '19:00', '20:00'), (5, '20:00', '21:00')])
         self.assertEqual(len(multi.assignments_for_date(datetime.date(2026, 11, 27), 3)), 2)
         self.assertEqual(len(multi.assignments_for_date(datetime.date(2026, 11, 29), 3)), 6)
-        sunday = multi.assignments_for_date(datetime.date(2026, 11, 29), 3)
         for day in (25, 26, 28, 30):
             with self.subTest(day=day):
-                self.assertEqual(multi.assignments_for_date(datetime.date(2026, 11, day), 3), sunday)
+                self.assertEqual(multi.assignments_for_date(datetime.date(2026, 11, day), 3), [])
         with self.assertRaises(ValueError):
             multi.assignments_for_date(datetime.date(2026, 11, 24), 2)
 
