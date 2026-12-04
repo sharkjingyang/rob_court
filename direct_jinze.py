@@ -10,6 +10,7 @@ import logging
 import math
 import os
 from pathlib import Path
+import threading
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -27,7 +28,8 @@ LOG_DIR = Path(os.environ.get('ROB_COURT_LOG_DIR', SCRIPT_DIR / 'court_logs' / d
 FORM_URL = 'https://jinshuju.com/f/vcswPJ'
 ZONE = datetime.timezone(datetime.timedelta(hours=8))
 DEFAULT_REQUEST_START = datetime.time(8, 59, 59)
-DEFAULT_RETRY_INTERVAL = 0.2
+DEFAULT_OPEN_TIME = datetime.time(9, 0)
+DEFAULT_RETRY_INTERVAL = 0.202
 DEFAULT_PAGE_INTERVAL = 0.205
 CLOSED_MARKERS = ('表单暂未开放', '表单尚未开放', '表单未开放', '表单尚未开始',
                   '表单未开始', '尚未到开放时间', '未到开放时间')
@@ -239,7 +241,7 @@ border-radius:6px;margin:10px 0 0;padding:14px}}small{{display:block;color:#666;
     return path
 
 
-def submit_once(captured, session):
+def submit_once(captured, session, on_result=None):
     url, payload, source_headers = captured
     allowed = ('content-type', 'x-csrf-token', 'user-agent', 'origin', 'referer')
     headers = {key: value for key, value in source_headers.items() if key.lower() in allowed}
@@ -247,6 +249,8 @@ def submit_once(captured, session):
     try:
         response = session.post(url, json=payload, headers=headers, timeout=20)
     except requests.RequestException as exc:
+        if on_result:
+            on_result('unknown')
         return 'unknown', f'请求异常：{exc}；可能已提交，请先核实，不要重试'
     logger.info('HTTP 提交及响应耗时 %.3f 秒', time.monotonic() - start)
     try:
@@ -254,13 +258,17 @@ def submit_once(captured, session):
         if isinstance(result, list):
             result = result[0] if len(result) == 1 else None
     except ValueError:
+        if on_result:
+            on_result('unknown')
         return 'unknown', '服务器响应不是 JSON；请先核实，不要重试'
+    status, reason = classify_result(response.status_code, result)
+    if on_result:
+        on_result(status)
     try:
         path = save_receipt(result)
         logger.info('响应已保存：%s（包含敏感令牌，请勿分享）', path)
     except OSError as exc:
         logger.warning('响应保存失败：%s', exc)
-    status, reason = classify_result(response.status_code, result)
     if status == 'success':
         try:
             path = save_confirmation(result, payload)
@@ -300,23 +308,101 @@ def wait_for_release(release_date, request_start=DEFAULT_REQUEST_START):
         time.sleep(min(remaining, 0.01 if remaining < 1 else 1.0))
 
 
-def submit_until_open(captured, session, retry_window, retry_interval):
+def submit_until_open(captured, session, retry_window, retry_interval, open_at=None):
     """仅当每次都明确拒绝且提示未开放时重试。"""
     deadline = time.monotonic() + retry_window
     attempt = 0
     while True:
         attempt += 1
-        logger.info('发起第 %d 次预约请求', attempt)
+        if open_at is None:
+            logger.info('发起第 %d 次预约请求', attempt)
+        else:
+            offset = (datetime.datetime.now() - open_at).total_seconds()
+            logger.info('发起第 %d 次预约请求，距计划开放时间 %+.3f 秒', attempt, offset)
         status, reason = submit_once(captured, session=session)
         if status != 'closed':
             return status, reason
         remaining = deadline - time.monotonic()
-        if remaining <= retry_interval:
+        delay = retry_interval
+        if remaining <= delay:
             return 'failed', f'重试窗口结束，服务器仍表示未开放（共 {attempt} 次）'
-        logger.info('服务器尚未开放，%.2f 秒后重试', retry_interval)
-        time.sleep(retry_interval)
+        logger.info('服务器尚未开放，%.3f 秒后重试', delay)
+        time.sleep(delay)
         if time.monotonic() >= deadline:
             return 'failed', f'重试窗口结束，服务器仍表示未开放（共 {attempt} 次）'
+
+
+def submit_concurrently(captured, session, retry_window, interval, max_inflight, open_at):
+    """按间隔提交；发现终止结果即停止发新请求，等待全部在途结果。"""
+    stop = threading.Event()
+    launch_lock = threading.Lock()
+    cookies = copy.deepcopy(session.cookies)
+    pending = set()
+    results = []
+    deadline = time.monotonic() + retry_window
+    next_start = time.monotonic()
+    attempt = 0
+
+    def report(status):
+        if status != 'closed':
+            with launch_lock:
+                stop.set()
+
+    def send(number, request_session):
+        try:
+            offset = (datetime.datetime.now() - open_at).total_seconds()
+            logger.info('发起第 %d 次预约请求，距计划开放时间 %+.3f 秒', number, offset)
+            status, reason = submit_once(captured, request_session, on_result=report)
+            report(status)
+            logger.info('第 %d 次预约请求结果：%s', number, status)
+            return status, reason
+        except Exception as exc:
+            report('unknown')
+            logger.error('第 %d 次预约请求结果不明：%s', number, exc)
+            return 'unknown', '请求或结果处理异常，请核实预约记录'
+        finally:
+            request_session.close()
+
+    with ThreadPoolExecutor(max_workers=max_inflight) as executor:
+        while True:
+            completed = {future for future in pending if future.done()}
+            for future in completed:
+                results.append(future.result())
+            pending.difference_update(completed)
+            now = time.monotonic()
+            if stop.is_set() or now >= deadline:
+                break
+            if now >= next_start and len(pending) < max_inflight:
+                with launch_lock:
+                    if stop.is_set():
+                        break
+                    attempt += 1
+                    request_session = session if attempt == 1 else requests.Session()
+                    if attempt > 1:
+                        request_session.cookies = copy.deepcopy(cookies)
+                    pending.add(executor.submit(send, attempt, request_session))
+                    next_start = time.monotonic() + interval
+                continue
+            pause = min(0.02, deadline - now)
+            if len(pending) < max_inflight:
+                pause = min(pause, max(0, next_start - now))
+            stop.wait(pause)
+        if pending:
+            logger.info('已停止发新请求，等待 %d 个在途请求完成', len(pending))
+        for future in pending:
+            results.append(future.result())
+    successes = sum(status == 'success' for status, _ in results)
+    uncertain = sum(status in ('unknown', 'pending') for status, _ in results)
+    logger.info('提交结果汇总：共 %d 次，成功 %d 次，不确定或待处理 %d 次',
+                len(results), successes, uncertain)
+    if uncertain:
+        return 'unknown', f'成功 {successes} 次，另有 {uncertain} 次结果不确定或待处理，请核实全部记录'
+    if successes:
+        return 'success', f'服务器接受 {successes} 次；请核实是否重复预约'
+    failures = [reason for status, reason in results if status == 'failed']
+    if failures:
+        return 'failed', failures[0]
+    return 'failed', f'提交窗口结束，服务器仍表示未开放（共 {attempt} 次）'
 
 
 class CsrfParser(HTMLParser):
@@ -496,9 +582,12 @@ def main(argv=None):
     parser.add_argument('--court-code', default='6U4i', help='场地标识；默认金盛泽寓 1 号场地')
     parser.add_argument('--request-start', type=start_time_value, default=DEFAULT_REQUEST_START,
                         help='开始发请求的本地时间，格式 HH:MM:SS，默认 08:59:59')
+    parser.add_argument('--open-time', type=start_time_value, default=DEFAULT_OPEN_TIME,
+                        help='预计开放的本地时间，格式 HH:MM:SS，默认 09:00:00')
     parser.add_argument('--retry-window', type=float, default=15.0, help='明确未开放时的重试窗口秒数，默认 15')
     parser.add_argument('--retry-interval', type=float, default=DEFAULT_RETRY_INTERVAL,
-                        help='预约提交被明确拒绝为未开放时的重试间隔秒数，默认 0.2')
+                        help='预约请求发起间隔秒数，默认 0.202')
+    parser.add_argument('--max-inflight', type=int, default=3, help='每个场次最多同时在途的预约请求数，默认 3')
     parser.add_argument('--page-interval', type=float, default=DEFAULT_PAGE_INTERVAL,
                         help='开放后读取页面的发起间隔秒数，默认 0.205')
     mode = parser.add_mutually_exclusive_group()
@@ -517,6 +606,8 @@ def main(argv=None):
         parser.error('预约人、手机、场地标识不能为空，人数必须大于 0')
     if args.date < args.release_date:
         parser.error('预约日期不能早于开放日期')
+    if not 1 <= args.max_inflight <= 10:
+        parser.error('同时在途的预约请求数必须在 1 到 10 之间')
     if (not math.isfinite(args.retry_window) or not 0 < args.retry_window <= 120
             or not math.isfinite(args.retry_interval) or args.retry_interval < 0.2
             or args.retry_interval > args.retry_window
@@ -539,8 +630,9 @@ def main(argv=None):
         session, headers = prepare_and_wait(session, args.release_date, args.request_start,
                                             args.retry_window, args.page_interval)
         submission_started = True
-        status, reason = submit_until_open((template['url'], payload, headers), session,
-                                           args.retry_window, args.retry_interval)
+        status, reason = submit_concurrently((template['url'], payload, headers), session,
+                                             args.retry_window, args.retry_interval, args.max_inflight,
+                                             datetime.datetime.combine(args.release_date, args.open_time))
         if status == 'success':
             logger.info('服务器已接受预约：%s', reason)
             return 0

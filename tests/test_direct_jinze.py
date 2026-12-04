@@ -284,6 +284,44 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(submit.call_count, 2)
         sleep.assert_called_once_with(0.2)
 
+    def test_concurrent_submissions_stop_and_collect_uncertain_result(self):
+        second_started = threading.Event()
+        lock = threading.Lock()
+        calls = []
+        def submit(captured, session, on_result):
+            with lock:
+                calls.append(session)
+                number = len(calls)
+            if number == 1:
+                self.assertTrue(second_started.wait(2))
+                on_result('unknown')
+                return 'unknown', 'timeout'
+            second_started.set()
+            on_result('success')
+            return 'success', 'ok'
+        with patch.object(direct, 'submit_once', side_effect=submit):
+            status, reason = direct.submit_concurrently(('url', {}, {}), requests.Session(),
+                                                        1, 0.02, 2, datetime.datetime.now())
+        self.assertEqual(status, 'unknown')
+        self.assertIn('成功 1 次', reason)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNot(calls[0], calls[1])
+
+    def test_concurrent_submissions_reuse_cookies_and_stop_on_failure(self):
+        cookie_values = []
+        def submit(captured, session, on_result):
+            cookie_values.append(session.cookies.get('csrf_token'))
+            status = 'closed' if len(cookie_values) == 1 else 'failed'
+            on_result(status)
+            return status, 'quota full'
+        session = requests.Session()
+        session.cookies.set('csrf_token', 'test-token', domain='jinshuju.com')
+        with patch.object(direct, 'submit_once', side_effect=submit):
+            status, _ = direct.submit_concurrently(('url', {}, {}), session, 1, 0.02, 2,
+                                                    datetime.datetime.now())
+        self.assertEqual(status, 'failed')
+        self.assertEqual(cookie_values, ['test-token', 'test-token'])
+
     @patch.object(direct.time, 'sleep')
     @patch.object(direct, 'submit_once', return_value=('unknown', 'timeout'))
     def test_unknown_result_stops_without_retry(self, submit, sleep):
@@ -303,7 +341,7 @@ class DirectTests(unittest.TestCase):
                                       '--start', '12:30', '--end', '14:30', '--check']), 0)
         session.assert_not_called()
 
-    @patch.object(direct, 'submit_once', return_value=('success', 'ok'))
+    @patch.object(direct, 'submit_concurrently', return_value=('success', 'ok'))
     @patch.object(direct, 'wait_for_release')
     @patch.object(direct, 'prepare_session', return_value={})
     @patch.object(direct.requests, 'Session')
@@ -312,11 +350,10 @@ class DirectTests(unittest.TestCase):
         prepare.side_effect = lambda _: events.append('prepare') or {}
         wait.side_effect = lambda *_: events.append('wait')
         submit.side_effect = lambda *a, **kw: (events.append('submit') or ('success', 'ok'))
-        with patch.object(direct, 'submit_until_open', wraps=direct.submit_until_open) as retry, \
-             patch.object(direct, 'prepare_and_wait', wraps=direct.prepare_and_wait) as prepare_wait:
+        with patch.object(direct, 'prepare_and_wait', wraps=direct.prepare_and_wait) as prepare_wait:
             self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
                                           '--start', '12:30', '--end', '14:30']), 0)
-        self.assertEqual(retry.call_args.args[2:], (15.0, 0.2))
+        self.assertEqual(submit.call_args.args[2:5], (15.0, 0.202, 3))
         self.assertEqual(prepare_wait.call_args.args[-1], 0.205)
         self.assertEqual(events, ['prepare', 'wait', 'submit'])
         wait.assert_called_once_with(datetime.date(2099, 1, 1), datetime.time(8, 59, 59))
