@@ -12,7 +12,7 @@ import tempfile
 from direct_jinze import CONFIG, DEFAULT_REQUEST_START, SCRIPT_DIR, date_value
 
 # 仅在周二、周五和周日配置场次。
-WEEKDAY_COURTS = {1: (4, 5), 4: (3,), 6: (3, 4, 5)}
+WEEKDAY_COURTS = {1: (4, 5), 4: (3, 4), 6: (3, 4, 5)}
 COURTS = {
     3: ('金泽镇社区文化活动中心1号场地', 'HZnm'),
     4: ('金泽镇社区文化活动中心2号场地', 'DLVq'),

@@ -13,7 +13,9 @@ class MultiDirectTests(unittest.TestCase):
         self.assertEqual(multi.assignments_for_date(datetime.date(2026, 11, 24), 3),
                          [(4, '19:00', '20:00'), (4, '20:00', '21:00'),
                           (5, '19:00', '20:00'), (5, '20:00', '21:00')])
-        self.assertEqual(len(multi.assignments_for_date(datetime.date(2026, 11, 27), 3)), 2)
+        self.assertEqual(multi.assignments_for_date(datetime.date(2026, 11, 27), 3),
+                         [(3, '19:00', '20:00'), (3, '20:00', '21:00'),
+                          (4, '19:00', '20:00'), (4, '20:00', '21:00')])
         self.assertEqual(len(multi.assignments_for_date(datetime.date(2026, 11, 29), 3)), 6)
         for day in (25, 26, 28, 30):
             with self.subTest(day=day):
@@ -48,7 +50,7 @@ class MultiDirectTests(unittest.TestCase):
                                           'defaults': {'num': 6}}), encoding='utf8')
             with patch.object(multi, 'CONFIG', config), patch.object(multi, 'SCRIPT_DIR', root), \
                     patch.object(multi.subprocess, 'Popen', side_effect=launch):
-                self.assertEqual(multi.main(['--release-date', '2026-11-27', '--check']), 0)
+                self.assertEqual(multi.main(['--release-date', '2026-11-27', '--count', '2', '--check']), 0)
         self.assertEqual(events, ['launch', 'launch', 'wait', 'wait'])
         self.assertTrue(all('--check' in command for command in commands))
         self.assertEqual(encodings, ['utf-8', 'utf-8'])
@@ -63,7 +65,7 @@ class MultiDirectTests(unittest.TestCase):
             process.wait.return_value = 0
             with patch.object(multi, 'CONFIG', config), patch.object(multi, 'SCRIPT_DIR', root), \
                     patch.object(multi.subprocess, 'Popen', return_value=process) as launch:
-                self.assertEqual(multi.main(['--release-date', '2099-01-02']), 0)
+                self.assertEqual(multi.main(['--release-date', '2099-01-02', '--count', '2']), 0)
             self.assertEqual(launch.call_count, 2)
             self.assertTrue(all('--check' not in call.args[0] for call in launch.call_args_list))
 
