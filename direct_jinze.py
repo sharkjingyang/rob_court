@@ -624,8 +624,6 @@ def main(argv=None):
         if not args.submit:
             logger.info('模板检查完成，未发出预约请求')
             return 0
-        if datetime.datetime.now() >= datetime.datetime.combine(args.release_date, args.request_start):
-            raise ValueError('已过请求开始时间，未发送请求')
         session = requests.Session()
         session, headers = prepare_and_wait(session, args.release_date, args.request_start,
                                             args.retry_window, args.page_interval)

@@ -61,13 +61,18 @@ class MultiDirectTests(unittest.TestCase):
             root = Path(temp)
             config = root / 'config.json'
             config.write_text(json.dumps({'candidates': [['A', '111'], ['B', '222']]}), encoding='utf8')
+            old_dir = root / 'court_logs' / datetime.date.today().isoformat()
+            old_dir.mkdir(parents=True)
+            old_log = old_dir / '01.log'
+            old_log.write_text('previous run', encoding='utf8')
             process = Mock()
             process.wait.return_value = 0
             with patch.object(multi, 'CONFIG', config), patch.object(multi, 'SCRIPT_DIR', root), \
                     patch.object(multi.subprocess, 'Popen', return_value=process) as launch:
-                self.assertEqual(multi.main(['--release-date', '2099-01-02', '--count', '2']), 0)
+                self.assertEqual(multi.main(['--release-date', '2026-11-27', '--count', '2']), 0)
             self.assertEqual(launch.call_count, 2)
             self.assertTrue(all('--check' not in call.args[0] for call in launch.call_args_list))
+            self.assertEqual(old_log.read_text(encoding='utf8'), 'previous run')
 
 
 if __name__ == '__main__':

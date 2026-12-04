@@ -8,8 +8,9 @@ import random
 import subprocess
 import sys
 import tempfile
+from uuid import uuid4
 
-from direct_jinze import CONFIG, DEFAULT_REQUEST_START, SCRIPT_DIR, date_value
+from direct_jinze import CONFIG, SCRIPT_DIR, date_value
 
 # 仅在周二、周五和周日配置场次。
 WEEKDAY_COURTS = {1: (4, 5), 4: (3, 4), 6: (3, 4, 5)}
@@ -100,15 +101,12 @@ def main(argv=None):
             print('开放日没有配置预约场次，不启动。')
             return 0
         target = args.release_date + datetime.timedelta(days=args.date_offset)
-        request_start = datetime.datetime.combine(args.release_date, DEFAULT_REQUEST_START)
-        if args.submit and datetime.datetime.now() >= request_start:
-            raise ValueError('已过请求开始时间，不启动真实预约')
         log_root = SCRIPT_DIR / 'court_logs'
         log_root.mkdir(mode=0o700, exist_ok=True)
-        log_dir = log_root / datetime.date.today().isoformat()
-        log_dir.mkdir(mode=0o700, exist_ok=True)
-        for old_log in log_dir.glob('[0-9][0-9].log'):
-            old_log.unlink()
+        day_dir = log_root / datetime.date.today().isoformat()
+        day_dir.mkdir(mode=0o700, exist_ok=True)
+        log_dir = day_dir / f'run_{datetime.datetime.now():%H%M%S}_{uuid4().hex[:8]}'
+        log_dir.mkdir(mode=0o700)
         print(f'目标日期：{target}；开放日：{args.release_date}；'
               f'{"真实提交" if args.submit else "仅检查，不提交"}', flush=True)
         processes = []

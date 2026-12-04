@@ -351,12 +351,12 @@ class DirectTests(unittest.TestCase):
         wait.side_effect = lambda *_: events.append('wait')
         submit.side_effect = lambda *a, **kw: (events.append('submit') or ('success', 'ok'))
         with patch.object(direct, 'prepare_and_wait', wraps=direct.prepare_and_wait) as prepare_wait:
-            self.assertEqual(direct.main(['--date', '2099-01-03', '--release-date', '2099-01-01',
+            self.assertEqual(direct.main(['--date', '2000-01-03', '--release-date', '2000-01-01',
                                           '--start', '12:30', '--end', '14:30']), 0)
         self.assertEqual(submit.call_args.args[2:5], (15.0, 0.202, 3))
         self.assertEqual(prepare_wait.call_args.args[-1], 0.205)
         self.assertEqual(events, ['prepare', 'wait', 'submit'])
-        wait.assert_called_once_with(datetime.date(2099, 1, 1), datetime.time(8, 59, 59))
+        wait.assert_called_once_with(datetime.date(2000, 1, 1), datetime.time(8, 59, 59))
         submit.assert_called_once()
 
 
