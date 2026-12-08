@@ -89,6 +89,16 @@ def save_receipt(result):
     return path
 
 
+def save_unparsed_response(content):
+    """保存无法解析的响应正文；内容可能包含敏感信息。"""
+    LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path = LOG_DIR / f'unparsed_{datetime.datetime.now():%Y%m%d_%H%M%S}_{uuid4().hex[:8]}.bin'
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, 'wb') as file:
+        file.write(content)
+    return path
+
+
 def save_confirmation(result, payload):
     """生成本地记录；说明它来自服务器响应而非场馆签发的凭证。"""
     entry = result['data']['createPublishedFormEntry']
@@ -251,6 +261,7 @@ def submit_once(captured, session, on_result=None):
     except requests.RequestException as exc:
         if on_result:
             on_result('unknown')
+        logger.warning('预约请求发生 %s，服务器是否处理成功无法确认', type(exc).__name__)
         return 'unknown', f'请求异常：{exc}；可能已提交，请先核实，不要重试'
     logger.info('HTTP 提交及响应耗时 %.3f 秒', time.monotonic() - start)
     try:
@@ -260,10 +271,18 @@ def submit_once(captured, session, on_result=None):
     except ValueError:
         if on_result:
             on_result('unknown')
-        return 'unknown', '服务器响应不是 JSON；请先核实，不要重试'
+        logger.warning('服务器响应不是 JSON（HTTP %s）；预约结果无法确认', response.status_code)
+        try:
+            path = save_unparsed_response(response.content)
+            logger.info('原始响应已保存：%s（可能包含敏感信息，请勿分享）', path)
+        except OSError as exc:
+            logger.warning('原始响应保存失败：%s', exc)
+        return 'unknown', f'服务器响应不是 JSON（HTTP {response.status_code}）；请先核实，不要重试'
     status, reason = classify_result(response.status_code, result)
     if on_result:
         on_result(status)
+    if status in ('unknown', 'pending'):
+        logger.warning('预约结果 %s：%s', status, reason)
     try:
         path = save_receipt(result)
         logger.info('响应已保存：%s（包含敏感令牌，请勿分享）', path)

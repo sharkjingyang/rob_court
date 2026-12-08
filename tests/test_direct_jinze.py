@@ -232,6 +232,26 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(status, 'unknown')
         session.post.assert_called_once()
 
+    def test_non_json_response_is_saved_privately_and_remains_unknown(self):
+        session = Mock()
+        response = session.post.return_value
+        response.status_code = 502
+        response.json.side_effect = ValueError('not JSON')
+        response.content = b'<html>private response</html>'
+        on_result = Mock()
+        with tempfile.TemporaryDirectory() as directory, patch.object(direct, 'LOG_DIR', Path(directory)):
+            with self.assertLogs(direct.logger, level='INFO') as captured:
+                status, reason = direct.submit_once(('url', {}, {}), session, on_result)
+            files = list(Path(directory).glob('unparsed_*.bin'))
+            self.assertEqual(len(files), 1)
+            self.assertEqual(files[0].read_bytes(), response.content)
+            self.assertEqual(files[0].stat().st_mode & 0o077, 0)
+            self.assertNotIn('private response', '\n'.join(captured.output))
+        self.assertEqual(status, 'unknown')
+        self.assertIn('HTTP 502', reason)
+        on_result.assert_called_once_with('unknown')
+        session.post.assert_called_once()
+
     def test_only_explicit_closed_business_error_is_retryable(self):
         def result(errors, token=None):
             return {'data': {'createPublishedFormEntry': {'entryToken': token, 'errors': errors}}}
